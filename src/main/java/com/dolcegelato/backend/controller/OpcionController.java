@@ -39,6 +39,14 @@ public class OpcionController {
         return ResponseEntity.ok(opcionService.actualizar(id, opcion));
     }
 
+    // Agotados: marca la misma opción en todos los productos. Ej: ?grupo=Frutas&nombre=Fresa&disponible=false
+    @PatchMapping("/disponibilidad")
+    public ResponseEntity<List<Opcion>> cambiarDisponibilidadPorNombre(@RequestParam String grupo,
+                                                                       @RequestParam String nombre,
+                                                                       @RequestParam boolean disponible) {
+        return ResponseEntity.ok(opcionService.cambiarDisponibilidadPorNombre(grupo, nombre, disponible));
+    }
+
     @PatchMapping("/{id}/disponibilidad")
     public ResponseEntity<Opcion> cambiarDisponibilidad(@PathVariable Long id, @RequestParam boolean disponible) {
         return ResponseEntity.ok(opcionService.cambiarDisponibilidad(id, disponible));

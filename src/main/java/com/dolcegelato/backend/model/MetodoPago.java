@@ -1,6 +1,6 @@
 package com.dolcegelato.backend.model;
 
-// RN-11: el pago es al recibir o recoger; el sistema solo lo registra
+// RN-11: cómo pagó el cliente. Si pagó con Yape desde la web (pasarela), Pedido.pagoEnLinea = true
 public enum MetodoPago {
     EFECTIVO,
     YAPE,

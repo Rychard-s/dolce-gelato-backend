@@ -1,11 +1,14 @@
 package com.dolcegelato.backend.controller;
 
 import com.dolcegelato.backend.dto.CambioEstadoRequest;
+import com.dolcegelato.backend.dto.CotizacionResponse;
 import com.dolcegelato.backend.dto.PaginaResponse;
 import com.dolcegelato.backend.dto.ReporteVentas;
+import com.dolcegelato.backend.dto.MotivoRequest;
 import com.dolcegelato.backend.dto.PagoRequest;
 import com.dolcegelato.backend.dto.PedidoRequest;
 import com.dolcegelato.backend.dto.SeguimientoResponse;
+import com.dolcegelato.backend.dto.VentaLocalRequest;
 import com.dolcegelato.backend.model.EstadoPedido;
 import com.dolcegelato.backend.model.Pedido;
 import com.dolcegelato.backend.service.PedidoService;
@@ -29,7 +32,13 @@ public class PedidoController {
 
     private final PedidoService pedidoService;
 
-    // Cola de cocina. Sin parámetro: todos los que están en curso. Ej: ?estado=RECIBIDO
+    // Pantalla de cocina: pedidos con hamburguesas, sándwiches o piqueos por preparar
+    @GetMapping("/cocina")
+    public ResponseEntity<List<Pedido>> cocina() {
+        return ResponseEntity.ok(pedidoService.listarCocina());
+    }
+
+    // Cola de atención. Sin parámetro: todos los que están en curso. Ej: ?estado=RECIBIDO
     @GetMapping
     public ResponseEntity<List<Pedido>> listar(@RequestParam(required = false) EstadoPedido estado) {
         return ResponseEntity.ok(pedidoService.listar(estado));
@@ -78,13 +87,70 @@ public class PedidoController {
         return ResponseEntity.status(HttpStatus.CREATED).body(pedidoService.crear(request, cliente));
     }
 
-    @PatchMapping("/{id}/estado")
-    public ResponseEntity<Pedido> cambiarEstado(@PathVariable Long id, @Valid @RequestBody CambioEstadoRequest request) {
-        return ResponseEntity.ok(pedidoService.cambiarEstado(id, request));
+    // Público: calcula el total antes de confirmar (no guarda nada). Se muestra antes de pagar con Yape
+    @PostMapping("/cotizar")
+    public ResponseEntity<CotizacionResponse> cotizar(@Valid @RequestBody PedidoRequest request) {
+        return ResponseEntity.ok(pedidoService.cotizar(request));
     }
 
-    @PatchMapping("/{id}/pago")
-    public ResponseEntity<Pedido> registrarPago(@PathVariable Long id, @Valid @RequestBody PagoRequest request) {
-        return ResponseEntity.ok(pedidoService.registrarPago(id, request));
+    // Atención: venta en el mostrador (el cliente está en el local y paga en el momento)
+    @PostMapping("/local")
+    public ResponseEntity<Pedido> venderEnLocal(@Valid @RequestBody VentaLocalRequest request,
+                                                @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(pedidoService.venderEnLocal(request, jwt.getSubject()));
+    }
+
+    // Atención: cambia el estado. Quién lo hizo sale del JWT y queda en el historial
+    @PatchMapping("/{id}/estado")
+    public ResponseEntity<Pedido> cambiarEstado(@PathVariable Long id, @Valid @RequestBody CambioEstadoRequest request,
+                                                @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(pedidoService.cambiarEstado(id, request, jwt.getSubject()));
+    }
+
+    // Cocina: terminó su parte del pedido
+    @PatchMapping("/{id}/cocina-lista")
+    public ResponseEntity<Pedido> marcarCocinaLista(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(pedidoService.marcarCocinaLista(id, jwt.getSubject()));
+    }
+
+    // ===== Entrega y pago (el pago va dentro de la entrega) =====
+
+    // Repartidor (o atención): deliveries por preparar, listos para salir y en camino
+    @GetMapping("/reparto")
+    public ResponseEntity<List<Pedido>> reparto() {
+        return ResponseEntity.ok(pedidoService.listarReparto());
+    }
+
+    // Efectivo que el repartidor cobró y todavía no entrega a atención
+    @GetMapping("/por-rendir")
+    public ResponseEntity<List<Pedido>> porRendir() {
+        return ResponseEntity.ok(pedidoService.listarPorRendir());
+    }
+
+    // Repartidor: "Salí" (LISTO -> EN_CAMINO)
+    @PatchMapping("/{id}/salida")
+    public ResponseEntity<Pedido> salir(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(pedidoService.salir(id, jwt.getSubject()));
+    }
+
+    // Entregar. Recojo sin pagar: atención envía cómo pagó ("Cobrar y entregar").
+    // Delivery: el repartidor lo marca y, si era en efectivo, queda cobrado y por rendir. El cuerpo es opcional
+    @PatchMapping("/{id}/entregar")
+    public ResponseEntity<Pedido> entregar(@PathVariable Long id, @Valid @RequestBody(required = false) PagoRequest pago,
+                                           @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(pedidoService.entregar(id, pago, jwt.getSubject()));
+    }
+
+    // Repartidor: "No se pudo entregar" con el motivo (el pedido se cancela)
+    @PatchMapping("/{id}/no-entregado")
+    public ResponseEntity<Pedido> noEntregado(@PathVariable Long id, @Valid @RequestBody MotivoRequest request,
+                                              @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(pedidoService.noEntregado(id, request.getMotivo(), jwt.getSubject()));
+    }
+
+    // Atención: "Recibí S/ X" del repartidor; el efectivo entra a su caja
+    @PatchMapping("/{id}/recibir-efectivo")
+    public ResponseEntity<Pedido> recibirEfectivo(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(pedidoService.recibirEfectivo(id, jwt.getSubject()));
     }
 }

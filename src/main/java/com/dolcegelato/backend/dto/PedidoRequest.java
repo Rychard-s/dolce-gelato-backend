@@ -1,11 +1,13 @@
 package com.dolcegelato.backend.dto;
 
+import com.dolcegelato.backend.model.MetodoPago;
 import com.dolcegelato.backend.model.TipoComprobante;
 import com.dolcegelato.backend.model.TipoEntrega;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.*;
 
+import java.math.BigDecimal;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +48,23 @@ public class PedidoRequest {
 
     @Size(max = 120, message = "La razón social no debe superar 120 caracteres")
     private String razonSocial;
+
+    // ===== Pago =====
+    // Pago al recibir (por defecto): recojo paga en caja al recoger; delivery paga en efectivo al repartidor.
+    // YAPE: paga ahora desde la web con su celular y el código de aprobación de su app Yape
+    private MetodoPago metodoPago;
+
+    // Solo delivery en efectivo: con cuánto paga, para que el repartidor lleve el vuelto
+    @DecimalMin(value = "0.00", message = "El monto con el que paga no puede ser negativo")
+    private BigDecimal pagaCon;
+
+    // Solo YAPE: celular asociado a su Yape
+    @Pattern(regexp = "9\\d{8}", message = "El celular de Yape debe tener 9 dígitos y empezar con 9")
+    private String celularYape;
+
+    // Solo YAPE: código de aprobación de 6 dígitos (en la app Yape, menú > Código de aprobación)
+    @Pattern(regexp = "\\d{6}", message = "El código de aprobación de Yape tiene 6 dígitos")
+    private String codigoAprobacion;
 
     @NotEmpty(message = "El pedido debe tener al menos un producto")
     @Valid

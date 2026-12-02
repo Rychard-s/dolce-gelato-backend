@@ -118,9 +118,11 @@ public class InicializadorCarta implements CommandLineRunner {
         // Según el dueño, conos y vasitos no se envían por delivery (se derriten en el traslado)
         Categoria artesanales = categoria("Helados artesanales", Linea.GELATO, 1, 5);
         heladosArtesanales = artesanales;
-        soloEnLocal(producto(artesanales, "Helado 1 sabor", "1 sabor de gelato artesanal con topping líquido.", "9.00", 1, 1, 0));
-        soloEnLocal(producto(artesanales, "Helado 2 sabores", "2 sabores de gelato artesanal con topping líquido y topping sólido.", "14.00", 2, 1, 1));
-        soloEnLocal(producto(artesanales, "Helado 3 sabores", "3 sabores de gelato artesanal con topping líquido y 2 toppings sólidos.", "20.00", 3, 1, 2));
+        // En vaso con tapa aguantan el viaje: van por delivery (con el pedido mínimo de la zona)
+        producto(artesanales, "Helado 1 sabor", "1 sabor de gelato artesanal con topping líquido.", "9.00", 1, 1, 0);
+        producto(artesanales, "Helado 2 sabores", "2 sabores de gelato artesanal con topping líquido y topping sólido.", "14.00", 2, 1, 1);
+        producto(artesanales, "Helado 3 sabores", "3 sabores de gelato artesanal con topping líquido y 2 toppings sólidos.", "20.00", 3, 1, 2);
+        // Copas armadas y bebidas calientes: solo en tienda (llegarían derretidas, mezcladas o frías)
 
         // --- Helados a la carta ---
         Categoria aLaCarta = categoria("Helados a la carta", Linea.GELATO, 2, 8);

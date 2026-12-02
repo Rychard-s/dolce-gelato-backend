@@ -58,7 +58,7 @@ public class SecurityConfig {
 
                 // ----- Público (cliente) -----
                 .requestMatchers(HttpMethod.POST, "/api/usuarios/login", "/api/usuarios/registro").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/pedidos").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/pedidos", "/api/pedidos/cotizar").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/pedidos/seguimiento/**").permitAll()
                 .requestMatchers(HttpMethod.GET,
                         "/api/categorias/**", "/api/productos/**", "/api/sabores/**",
@@ -73,15 +73,34 @@ public class SecurityConfig {
 
                 // ----- Cualquier usuario con sesión -----
                 .requestMatchers("/api/usuarios/sesion", "/api/usuarios/logout", "/api/usuarios/perfil")
-                        .hasAnyRole("ADMIN", "COCINA", "CLIENTE")
+                        .hasAnyRole("ADMIN", "ATENCION", "COCINA", "REPARTIDOR", "CLIENTE")
 
-                // ----- Cocina o administrador -----
+                // ----- Solo administrador: reportes, historial completo y cierres anteriores -----
                 .requestMatchers("/api/detalles-pedido/mas-vendidos", "/api/pedidos/reporte", "/api/pedidos/historial")
                         .hasRole("ADMIN")
-                .requestMatchers("/api/pedidos/**", "/api/detalles-pedido/**").hasAnyRole("ADMIN", "COCINA")
+
+                // ----- Cocina: ve lo que tiene que preparar y marca que terminó (solo ella, desde su tablet) -----
+                .requestMatchers(HttpMethod.GET, "/api/pedidos/cocina").hasAnyRole("ADMIN", "COCINA")
+                .requestMatchers(HttpMethod.PATCH, "/api/pedidos/*/cocina-lista").hasAnyRole("ADMIN", "COCINA")
+
+                // ----- Reparto: el motorizado ve sus deliveries, sale, entrega o no pudo entregar -----
+                // (atención también puede, por si el repartidor no tiene celular)
+                .requestMatchers(HttpMethod.GET, "/api/pedidos/reparto", "/api/pedidos/por-rendir")
+                        .hasAnyRole("ADMIN", "ATENCION", "REPARTIDOR")
+                .requestMatchers(HttpMethod.PATCH, "/api/pedidos/*/salida", "/api/pedidos/*/entregar",
+                        "/api/pedidos/*/no-entregado").hasAnyRole("ADMIN", "ATENCION", "REPARTIDOR")
+
+                // ----- Atención (mostrador) o administrador -----
+                .requestMatchers(HttpMethod.GET, "/api/historial-estados/pedido/**").hasAnyRole("ADMIN", "ATENCION")
+                .requestMatchers(HttpMethod.GET, "/api/cierres-turno/resumen").hasAnyRole("ADMIN", "ATENCION")
+                .requestMatchers(HttpMethod.POST, "/api/cierres-turno").hasAnyRole("ADMIN", "ATENCION")
+                .requestMatchers("/api/pedidos/**", "/api/detalles-pedido/**").hasAnyRole("ADMIN", "ATENCION")
+
+                // ----- Marcar sabores, toppings u opciones agotados -----
                 .requestMatchers(HttpMethod.PATCH,
                         "/api/sabores/*/disponibilidad", "/api/toppings/*/disponibilidad",
-                        "/api/opciones/*/disponibilidad").hasAnyRole("ADMIN", "COCINA")
+                        "/api/opciones/*/disponibilidad", "/api/opciones/disponibilidad")
+                        .hasAnyRole("ADMIN", "ATENCION", "COCINA")
 
                 // ----- Todo lo demás: solo administrador -----
                 .anyRequest().hasRole("ADMIN"))

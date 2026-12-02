@@ -4,6 +4,7 @@ import com.dolcegelato.backend.dto.VentaPorMetodo;
 import com.dolcegelato.backend.dto.VentaPorPromocion;
 import com.dolcegelato.backend.model.EstadoPedido;
 import com.dolcegelato.backend.model.Pedido;
+import com.dolcegelato.backend.model.TipoEntrega;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -26,6 +27,20 @@ public interface PedidoRepository extends JpaRepository<Pedido, Long> {
 
     // Pedidos en curso (todos menos ENTREGADO y CANCELADO)
     List<Pedido> findByEstadoNotInOrderByCreadoEnAsc(Collection<EstadoPedido> estados);
+
+    // Pantalla de cocina: pedidos en preparación con algo de la línea Burger que la cocina no termina
+    List<Pedido> findByEstadoAndLlevaCocinaTrueAndCocinaListaFalseOrderByCreadoEnAsc(EstadoPedido estado);
+
+    // Cierre de turno: cobros de esta cuenta que todavía no se rinden (sin pagos en línea ni cancelados)
+    @Query("SELECT p FROM Pedido p WHERE p.cobradoPor.id = :usuarioId AND p.pagado = true " +
+           "AND p.pagoEnLinea = false AND p.cierre IS NULL AND p.estado <> :cancelado ORDER BY p.pagadoEn")
+    List<Pedido> cobrosSinCierre(@Param("usuarioId") Long usuarioId, @Param("cancelado") EstadoPedido cancelado);
+
+    // Efectivo que el repartidor ya cobró y todavía no entrega a atención
+    List<Pedido> findByPorRendirTrueOrderByPagadoEnAsc();
+
+    // Panel de reparto: deliveries que se están preparando, listos para salir o en camino
+    List<Pedido> findByTipoEntregaAndEstadoInOrderByCreadoEnAsc(TipoEntrega tipoEntrega, Collection<EstadoPedido> estados);
 
     // "Mis pedidos" del cliente registrado: los 20 más recientes
     List<Pedido> findTop20ByClienteIdOrderByCreadoEnDesc(Long clienteId);

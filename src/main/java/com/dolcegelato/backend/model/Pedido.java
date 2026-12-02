@@ -29,8 +29,14 @@ public class Pedido {
     @Column(nullable = false, length = 80)
     private String nombreCliente;
 
-    @Column(nullable = false, length = 15)
+    // En las ventas del mostrador puede quedar vacío
+    @Column(length = 15)
     private String telefono;
+
+    // WEB: lo hizo el cliente desde la página. LOCAL: venta en el mostrador. null (pedidos antiguos) = WEB
+    @Enumerated(EnumType.STRING)
+    @Column(length = 10)
+    private Canal canal;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 10)
@@ -82,6 +88,53 @@ public class Pedido {
 
     private boolean pagado;
 
+    // Efectivo: con cuánto paga el cliente, para llevar el vuelto (opcional)
+    @Column(precision = 10, scale = 2)
+    private BigDecimal pagaCon;
+
+    // Pago en línea (Yape desde la web): se cobra al crear el pedido y queda confirmado
+    private boolean pagoEnLinea;
+
+    // Número de operación que devuelve la pasarela, para ubicar el pago
+    @Column(length = 60)
+    private String referenciaPago;
+
+    private LocalDateTime pagadoEn;
+
+    // Delivery en efectivo: el repartidor ya cobró pero todavía no entrega la plata a atención.
+    // Pasa a false cuando atención pulsa "Recibí" y el monto entra a su caja
+    private boolean porRendir;
+
+    // true si atención marcó la salida o la entrega en lugar del repartidor (respaldo).
+    // El admin lo ve en el reporte: si pasa seguido, el repartidor no está usando su panel
+    private boolean marcadoPorRespaldo;
+
+    // Motorizado que llevó el pedido (lo marca al pulsar "Salí")
+    @JsonIgnore
+    @ManyToOne
+    @JoinColumn(name = "repartidor_id")
+    private Usuario repartidor;
+
+    // Cuenta de atención que tiene el dinero en su caja (para el cierre de turno).
+    // En delivery en efectivo se llena cuando atención recibe la plata del repartidor
+    @JsonIgnore
+    @ManyToOne
+    @JoinColumn(name = "cobrado_por_id")
+    private Usuario cobradoPor;
+
+    // Cierre de turno en el que se rindió este cobro (null = todavía no se cierra)
+    @JsonIgnore
+    @ManyToOne
+    @JoinColumn(name = "cierre_id")
+    private CierreTurno cierre;
+
+    // ===== Cocina (línea Burger) =====
+    // true si el pedido tiene algo que prepara el cocinero (hamburguesas, sándwiches, piqueos)
+    private boolean llevaCocina;
+
+    // true cuando la cocina terminó su parte. Sin esto, el pedido no puede pasar a LISTO
+    private boolean cocinaLista;
+
     // ===== Comprobante (lo pide el cliente al hacer el pedido) =====
     // Las columnas aceptan null para no afectar los pedidos antiguos: null se trata como BOLETA
     @Enumerated(EnumType.STRING)
@@ -130,7 +183,27 @@ public class Pedido {
         return creadoEn.toLocalTime().plusMinutes(minutosEstimados).withSecond(0).withNano(0);
     }
 
-    // RN-10: a qué estados puede pasar desde el actual (sale en el JSON para el panel de cocina)
+    // Quién cobró (sale en el JSON sin exponer la cuenta)
+    @Transient
+    public String getCobradoPorNombre() {
+        return cobradoPor != null ? cobradoPor.getNombre() : null;
+    }
+
+    @Transient
+    public String getRepartidorNombre() {
+        return repartidor != null ? repartidor.getNombre() : null;
+    }
+
+    // Vuelto que debe llevar el repartidor o dar el mostrador (solo si pagó en efectivo con un monto mayor)
+    @Transient
+    public BigDecimal getVuelto() {
+        if (pagaCon == null || total == null || pagaCon.compareTo(total) <= 0) {
+            return null;
+        }
+        return pagaCon.subtract(total);
+    }
+
+    // RN-10: a qué estados puede pasar desde el actual (sale en el JSON para el panel de atención)
     @Transient
     public Set<EstadoPedido> getEstadosSiguientes() {
         if (estado == null) {
@@ -138,11 +211,16 @@ public class Pedido {
         }
         return switch (estado) {
             case RECIBIDO -> EnumSet.of(EstadoPedido.EN_PREPARACION, EstadoPedido.CANCELADO);
-            case EN_PREPARACION -> EnumSet.of(EstadoPedido.LISTO, EstadoPedido.CANCELADO);
+            // RN-15: si lleva cocina, solo pasa a LISTO cuando la cocina terminó su parte
+            case EN_PREPARACION -> llevaCocina && !cocinaLista
+                    ? EnumSet.of(EstadoPedido.CANCELADO)
+                    : EnumSet.of(EstadoPedido.LISTO, EstadoPedido.CANCELADO);
+            // Recojo: se cancela si el cliente nunca vino. Delivery: sale el repartidor
             case LISTO -> tipoEntrega == TipoEntrega.DELIVERY
-                    ? EnumSet.of(EstadoPedido.EN_CAMINO)
-                    : EnumSet.of(EstadoPedido.ENTREGADO);
-            case EN_CAMINO -> EnumSet.of(EstadoPedido.ENTREGADO);
+                    ? EnumSet.of(EstadoPedido.EN_CAMINO, EstadoPedido.CANCELADO)
+                    : EnumSet.of(EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO);
+            // CANCELADO = "no se pudo entregar" (cliente ausente, dirección errada)
+            case EN_CAMINO -> EnumSet.of(EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO);
             default -> EnumSet.noneOf(EstadoPedido.class); // ENTREGADO y CANCELADO son finales
         };
     }

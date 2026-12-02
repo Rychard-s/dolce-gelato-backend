@@ -58,4 +58,11 @@ public class DetallePedido {
     public Long getProductoId() {
         return producto != null ? producto.getId() : null;
     }
+
+    // true si lo prepara la cocina (línea Burger). En el JSON sale como "cocina"
+    @Transient
+    public boolean isCocina() {
+        return producto != null && producto.getCategoria() != null
+                && producto.getCategoria().getLinea() == Linea.BURGER;
+    }
 }

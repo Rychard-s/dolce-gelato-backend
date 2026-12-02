@@ -24,4 +24,15 @@ public class ReporteVentas {
     private List<VentaPorMetodo> porMetodoPago;
     private List<VentaPorPromocion> porPromocion;
     private List<VentaPorDia> porDia;
+
+    // Canal: ventas del mostrador frente a pedidos de la web (entregados)
+    private int pedidosLocal;
+    private BigDecimal ventasLocal;
+    private int pedidosWeb;
+    private BigDecimal ventasWeb;
+    private BigDecimal ventasEnLinea;   // pagadas con Yape desde la web (entran a la cuenta, no a la caja)
+
+    private List<PedidosPorHora> porHora;
+    private TiemposAtencion tiempos;
+    private int deliveriesPorRespaldo;  // deliveries que atención marcó en lugar del repartidor
 }

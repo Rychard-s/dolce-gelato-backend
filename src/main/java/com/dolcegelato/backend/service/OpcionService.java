@@ -7,6 +7,7 @@ import com.dolcegelato.backend.model.Producto;
 import com.dolcegelato.backend.repository.OpcionRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -68,6 +69,20 @@ public class OpcionService {
         Opcion opcion = buscarPorId(id);
         opcion.setDisponible(disponible);
         return opcionRepository.save(opcion);
+    }
+
+    // RF-08: un ingrediente se agota en todos los productos que lo usan a la vez.
+    // Ej. si se acaba la fresa, "Frutas: Fresa" queda agotada en todas las crepes y waffles
+    @Transactional
+    public List<Opcion> cambiarDisponibilidadPorNombre(String grupo, String nombre, boolean disponible) {
+        List<Opcion> opciones = opcionRepository.findByGrupoIgnoreCaseAndNombreIgnoreCase(grupo.trim(), nombre.trim());
+        if (opciones.isEmpty()) {
+            throw new RecursoNoEncontradoException("No hay opciones \"" + grupo + ": " + nombre + "\"");
+        }
+        for (Opcion opcion : opciones) {
+            opcion.setDisponible(disponible);
+        }
+        return opcionRepository.saveAll(opciones);
     }
 
     public void eliminar(Long id) {

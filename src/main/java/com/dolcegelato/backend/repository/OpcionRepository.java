@@ -22,4 +22,7 @@ public interface OpcionRepository extends JpaRepository<Opcion, Long> {
                                                                             String nombre, Long id);
 
     boolean existsByProductoId(Long productoId);
+
+    // Agotados: la misma opción en todos los productos (ej. "Frutas: Fresa" en crepes y waffles)
+    List<Opcion> findByGrupoIgnoreCaseAndNombreIgnoreCase(String grupo, String nombre);
 }

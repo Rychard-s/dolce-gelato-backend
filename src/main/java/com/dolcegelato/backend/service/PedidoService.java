@@ -1,6 +1,7 @@
 package com.dolcegelato.backend.service;
 
 import com.dolcegelato.backend.dto.*;
+import com.dolcegelato.backend.exception.AccesoDenegadoException;
 import com.dolcegelato.backend.exception.RecursoNoEncontradoException;
 import com.dolcegelato.backend.exception.ReglaNegocioException;
 import com.dolcegelato.backend.model.*;
@@ -29,6 +30,10 @@ public class PedidoService {
     private static final String CARACTERES_CODIGO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sin O, 0, I, 1
     private static final int LARGO_CODIGO = 8;
     private static final BigDecimal CIEN = new BigDecimal("100");
+    private static final String NOMBRE_CLIENTE_LOCAL = "Cliente en tienda";
+
+    // Delivery en efectivo: el repartidor sale con el vuelto exacto, hasta S/ 100
+    private static final BigDecimal VUELTO_MAXIMO_DELIVERY = new BigDecimal("100");
 
     // SUNAT: en boletas desde S/ 700 se debe identificar al cliente con su DNI
     private static final BigDecimal MONTO_BOLETA_CON_DNI = new BigDecimal("700");
@@ -49,6 +54,8 @@ public class PedidoService {
     private final ZonaEntregaRepository zonaRepository;
     private final PromocionService promocionService;
     private final UsuarioRepository usuarioRepository;
+    private final HistorialEstadoService historialService;
+    private final PasarelaYape pasarelaYape;
 
     private static final int TAMANIO_MAXIMO_PAGINA = 50;
 
@@ -61,6 +68,23 @@ public class PedidoService {
         }
         return pedidoRepository.findByEstadoNotInOrderByCreadoEnAsc(
                 List.of(EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO));
+    }
+
+    // Panel de reparto: deliveries en preparación (para saber qué viene), listos para salir y en camino
+    public List<Pedido> listarReparto() {
+        return pedidoRepository.findByTipoEntregaAndEstadoInOrderByCreadoEnAsc(TipoEntrega.DELIVERY,
+                List.of(EstadoPedido.RECIBIDO, EstadoPedido.EN_PREPARACION, EstadoPedido.LISTO, EstadoPedido.EN_CAMINO));
+    }
+
+    // Efectivo que el repartidor cobró y todavía no entrega a atención
+    public List<Pedido> listarPorRendir() {
+        return pedidoRepository.findByPorRendirTrueOrderByPagadoEnAsc();
+    }
+
+    // Pantalla de cocina: solo lo que el cocinero tiene que preparar (línea Burger), los más antiguos primero
+    public List<Pedido> listarCocina() {
+        return pedidoRepository.findByEstadoAndLlevaCocinaTrueAndCocinaListaFalseOrderByCreadoEnAsc(
+                EstadoPedido.EN_PREPARACION);
     }
 
     public Pedido buscarPorId(Long id) {
@@ -90,15 +114,37 @@ public class PedidoService {
         List<Pedido> pedidos = pedidoRepository.listarEntre(rango.inicio(), rango.fin());
 
         int entregados = 0, cancelados = 0, enCurso = 0, recojo = 0, delivery = 0;
+        int pedidosLocal = 0, pedidosWeb = 0, porRespaldo = 0;
         BigDecimal ventas = BigDecimal.ZERO, descuentos = BigDecimal.ZERO, envios = BigDecimal.ZERO;
+        BigDecimal ventasLocal = BigDecimal.ZERO, ventasWeb = BigDecimal.ZERO, ventasEnLinea = BigDecimal.ZERO;
         Map<LocalDate, VentaPorDia> porDia = new TreeMap<>();
+        int[] porHora = new int[24];
 
         for (Pedido p : pedidos) {
+            if (p.getEstado() != EstadoPedido.CANCELADO) {
+                porHora[p.getCreadoEn().getHour()]++;
+            }
             switch (p.getEstado()) {
                 case CANCELADO -> cancelados++;
                 case ENTREGADO -> {
                     entregados++;
-                    if (p.getTipoEntrega() == TipoEntrega.DELIVERY) delivery++; else recojo++;
+                    if (p.getCanal() == Canal.LOCAL) {
+                        pedidosLocal++;
+                        ventasLocal = ventasLocal.add(p.getTotal());
+                    } else {
+                        // Recojo y delivery se cuentan solo en los pedidos web
+                        pedidosWeb++;
+                        ventasWeb = ventasWeb.add(p.getTotal());
+                        if (p.getTipoEntrega() == TipoEntrega.DELIVERY) {
+                            delivery++;
+                            if (p.isMarcadoPorRespaldo()) porRespaldo++;
+                        } else {
+                            recojo++;
+                        }
+                    }
+                    if (p.isPagoEnLinea()) {
+                        ventasEnLinea = ventasEnLinea.add(p.getTotal());
+                    }
                     ventas = ventas.add(p.getTotal());
                     descuentos = descuentos.add(p.getDescuento());
                     envios = envios.add(p.getCostoEnvio());
@@ -119,7 +165,27 @@ public class PedidoService {
                 ventas, descuentos, envios, ticketPromedio,
                 pedidoRepository.ventasPorMetodo(EstadoPedido.ENTREGADO, rango.inicio(), rango.fin()),
                 pedidoRepository.ventasPorPromocion(EstadoPedido.ENTREGADO, rango.inicio(), rango.fin()),
-                new ArrayList<>(porDia.values()));
+                new ArrayList<>(porDia.values()),
+                pedidosLocal, ventasLocal, pedidosWeb, ventasWeb, ventasEnLinea,
+                pedidosPorHora(porHora),
+                historialService.tiempos(rango.inicio(), rango.fin()),
+                porRespaldo);
+    }
+
+    // Desde la primera hora con pedidos hasta la última (las horas sin pedidos del medio salen en 0)
+    private static List<PedidosPorHora> pedidosPorHora(int[] porHora) {
+        int primera = -1, ultima = -1;
+        for (int hora = 0; hora < porHora.length; hora++) {
+            if (porHora[hora] > 0) {
+                if (primera < 0) primera = hora;
+                ultima = hora;
+            }
+        }
+        List<PedidosPorHora> lista = new ArrayList<>();
+        for (int hora = primera; primera >= 0 && hora <= ultima; hora++) {
+            lista.add(new PedidosPorHora(hora, porHora[hora]));
+        }
+        return lista;
     }
 
     // Historial paginado: los más recientes primero
@@ -137,20 +203,106 @@ public class PedidoService {
 
     // ===================== CREAR PEDIDO =====================
 
+    // Total calculado por el servidor antes de confirmar. No guarda nada
+    public CotizacionResponse cotizar(PedidoRequest request) {
+        Pedido pedido = armarPedidoWeb(request);
+        return new CotizacionResponse(pedido.getSubtotal(), pedido.getDescuento(), pedido.getCostoEnvio(),
+                pedido.getTotal(), pedido.getPromocion() != null ? pedido.getPromocion().getTitulo() : null,
+                pedido.getMinutosEstimados());
+    }
+
     // Pedido sin cuenta (invitado)
     public Pedido crear(PedidoRequest request) {
         return crear(request, null);
     }
 
-    // usernameCliente: si el cliente inició sesión, el pedido queda en "Mis pedidos"
+    // Pedido web. usernameCliente: si el cliente inició sesión, el pedido queda en "Mis pedidos".
+    // Si eligió YAPE, se cobra en este momento con la pasarela (celular + código de aprobación)
     @Transactional
     public Pedido crear(PedidoRequest request, String usernameCliente) {
-        LocalTime ahora = LocalTime.now(ZONA_LIMA);
-
-        Pedido pedido = new Pedido();
+        // 1 a 8: productos, reglas, promoción, total, comprobante y tiempo estimado
+        Pedido pedido = armarPedidoWeb(request);
         if (usernameCliente != null) {
             pedido.setCliente(buscarCliente(usernameCliente));
         }
+
+        // 9. Forma de pago (RN-11): Yape ahora, o al recibir (recojo en caja, delivery en efectivo)
+        boolean yapeEnLinea = validarPagoWeb(request, pedido);
+
+        // 10. Código de seguimiento y estado inicial (RN-14, RN-10)
+        pedido.setCodigoSeguimiento(generarCodigoUnico());
+        pedido.setEstado(EstadoPedido.RECIBIDO);
+        pedido.setCreadoEn(LocalDateTime.now(ZONA_LIMA));
+
+        // Se guarda primero. Si luego la pasarela rechaza el pago, @Transactional deshace todo y no queda el pedido
+        pedido = pedidoRepository.saveAndFlush(pedido);
+        historialService.registrar(pedido, TipoEvento.CREADO, null, EstadoPedido.RECIBIDO,
+                "Pedido web recibido (" + (pedido.getTipoEntrega() == TipoEntrega.DELIVERY ? "delivery" : "recojo") + ")",
+                null);
+
+        // 11. Pago con Yape: se cobra el total que calculó el servidor, nunca uno enviado por el navegador
+        if (yapeEnLinea) {
+            String operacion = pasarelaYape.cobrar(pedido.getTotal(), request.getCelularYape(),
+                    request.getCodigoAprobacion(), "Dolce Gelato - pedido " + pedido.getCodigoSeguimiento());
+            pedido.setPagado(true);
+            pedido.setPagoEnLinea(true);
+            pedido.setReferenciaPago(operacion);
+            pedido.setPagadoEn(LocalDateTime.now(ZONA_LIMA));
+            pedido = pedidoRepository.save(pedido);
+            historialService.registrar(pedido, TipoEvento.PAGO, null, null,
+                    "Pagado con " + pasarelaYape.nombre() + " desde el celular ***" + ultimos3(request.getCelularYape())
+                            + ". Operación " + operacion, null);
+        }
+        return pedido;
+    }
+
+    // Venta en el mostrador (RN-18): el cliente está en el local y paga en el momento.
+    // Solo helados: queda ENTREGADO al instante. Con algo de la línea Burger: pasa directo a cocina
+    @Transactional
+    public Pedido venderEnLocal(VentaLocalRequest request, String username) {
+        Usuario personal = buscarPersonal(username);
+        LocalDateTime ahora = LocalDateTime.now(ZONA_LIMA);
+
+        Pedido pedido = new Pedido();
+        pedido.setCanal(Canal.LOCAL);
+        pedido.setTipoEntrega(TipoEntrega.RECOJO);
+        pedido.setNombreCliente(esVacio(request.getNombreCliente())
+                ? NOMBRE_CLIENTE_LOCAL : request.getNombreCliente().trim());
+
+        agregarProductos(pedido, request.getItems(), ahora.toLocalTime(), TipoEntrega.RECOJO);
+        aplicarMejorPromocion(pedido);   // aquí sí valen las promociones "solo en tienda"
+        calcularTotal(pedido);
+        validarComprobante(request.getTipoComprobante(), request.getDocumento(), request.getRazonSocial(), pedido);
+        pedido.setMinutosEstimados(calcularMinutosEstimados(pedido));
+
+        // Se cobra en el momento
+        pedido.setMetodoPago(request.getMetodoPago());
+        validarPagaCon(request.getMetodoPago(), request.getPagaCon(), pedido);
+        pedido.setPagado(true);
+        pedido.setPagadoEn(ahora);
+        pedido.setCobradoPor(personal);
+
+        EstadoPedido inicial = pedido.isLlevaCocina() ? EstadoPedido.EN_PREPARACION : EstadoPedido.ENTREGADO;
+        pedido.setEstado(inicial);
+        pedido.setCodigoSeguimiento(generarCodigoUnico());
+        pedido.setCreadoEn(ahora);
+
+        pedido = pedidoRepository.save(pedido);
+        historialService.registrar(pedido, TipoEvento.CREADO, null, inicial,
+                inicial == EstadoPedido.ENTREGADO
+                        ? "Venta en mostrador, entregada al momento"
+                        : "Venta en mostrador, pasa a cocina", personal);
+        historialService.registrar(pedido, TipoEvento.PAGO, null, null,
+                "Pago registrado: " + nombreMetodo(pedido.getMetodoPago()), personal);
+        return pedido;
+    }
+
+    // Arma el pedido web con todas sus reglas, sin guardarlo (lo usan cotizar y crear)
+    private Pedido armarPedidoWeb(PedidoRequest request) {
+        LocalTime ahora = LocalTime.now(ZONA_LIMA);
+
+        Pedido pedido = new Pedido();
+        pedido.setCanal(Canal.WEB);
         pedido.setNombreCliente(request.getNombreCliente().trim());
         pedido.setTelefono(request.getTelefono());
         pedido.setTipoEntrega(request.getTipoEntrega());
@@ -163,17 +315,11 @@ public class PedidoService {
         ZonaEntrega zona = validarDatosEntrega(request, pedido);
 
         // 3. Cada producto con sus reglas (RN-01 a RN-04, RN-07, RN-09)
-        BigDecimal subtotal = BigDecimal.ZERO;
-        for (ItemPedidoRequest item : request.getItems()) {
-            DetallePedido detalle = armarDetalle(item, hora, request.getTipoEntrega());
-            pedido.agregarDetalle(detalle);
-            subtotal = subtotal.add(detalle.getSubtotal());
-        }
-        pedido.setSubtotal(subtotal);
+        agregarProductos(pedido, request.getItems(), hora, request.getTipoEntrega());
 
         // 4. Delivery: pedido mínimo (RN-08) y costo de envío (RN-06)
         if (zona != null) {
-            if (subtotal.compareTo(zona.getPedidoMinimo()) < 0) {
+            if (pedido.getSubtotal().compareTo(zona.getPedidoMinimo()) < 0) {
                 throw new ReglaNegocioException("El pedido mínimo para delivery a " + zona.getNombre()
                         + " es S/ " + zona.getPedidoMinimo());
             }
@@ -184,61 +330,296 @@ public class PedidoService {
         aplicarMejorPromocion(pedido);
 
         // 6. Total (RN-12)
-        pedido.setTotal(pedido.getSubtotal().subtract(pedido.getDescuento()).add(pedido.getCostoEnvio()));
+        calcularTotal(pedido);
 
         // 7. Comprobante: boleta o factura (después del total, porque la boleta desde S/ 700 exige DNI)
-        validarComprobante(request, pedido);
+        validarComprobante(request.getTipoComprobante(), request.getDocumento(), request.getRazonSocial(), pedido);
 
         // 8. Tiempo estimado de preparación (y traslado si es delivery)
         pedido.setMinutosEstimados(calcularMinutosEstimados(pedido));
+        return pedido;
+    }
 
-        // 9. Código de seguimiento y estado inicial (RN-14, RN-10)
-        pedido.setCodigoSeguimiento(generarCodigoUnico());
-        pedido.setEstado(EstadoPedido.RECIBIDO);
-        pedido.setCreadoEn(LocalDateTime.now(ZONA_LIMA));
+    private void agregarProductos(Pedido pedido, List<ItemPedidoRequest> items, LocalTime hora, TipoEntrega tipoEntrega) {
+        BigDecimal subtotal = BigDecimal.ZERO;
+        for (ItemPedidoRequest item : items) {
+            DetallePedido detalle = armarDetalle(item, hora, tipoEntrega);
+            pedido.agregarDetalle(detalle);
+            subtotal = subtotal.add(detalle.getSubtotal());
+        }
+        pedido.setSubtotal(subtotal);
+        // RN-15: si lleva algo de la línea Burger, la cocina tiene que intervenir
+        pedido.setLlevaCocina(pedido.getDetalles().stream().anyMatch(DetallePedido::isCocina));
+    }
 
-        return pedidoRepository.save(pedido); // guarda el pedido y sus detalles juntos
+    private static void calcularTotal(Pedido pedido) {
+        pedido.setTotal(pedido.getSubtotal().subtract(pedido.getDescuento()).add(pedido.getCostoEnvio()));
+    }
+
+    // RN-11. Pago web, pensado para que siempre haya un responsable del dinero:
+    //  - YAPE: paga ahora desde la web (recojo o delivery). Llega pagado, nadie revisa un celular
+    //  - Recojo sin Yape: paga en caja al recoger (atención usa "Cobrar y entregar")
+    //  - Delivery sin Yape: efectivo al repartidor (el repartidor no lleva POS ni revisa Yape en la puerta)
+    // Devuelve true si hay que cobrar con Yape ahora
+    private boolean validarPagoWeb(PedidoRequest request, Pedido pedido) {
+        MetodoPago metodo = request.getMetodoPago();
+        if (metodo == MetodoPago.YAPE) {
+            if (esVacio(request.getCelularYape()) || esVacio(request.getCodigoAprobacion())) {
+                throw new ReglaNegocioException("Para pagar con Yape ingresa tu celular y el código de aprobación de tu app");
+            }
+            if (request.getPagaCon() != null) {
+                throw new ReglaNegocioException("El monto con el que paga solo se indica al pagar en efectivo");
+            }
+            pedido.setMetodoPago(MetodoPago.YAPE);
+            return true;
+        }
+        if (pedido.getTipoEntrega() == TipoEntrega.DELIVERY) {
+            if (metodo != null && metodo != MetodoPago.EFECTIVO) {
+                throw new ReglaNegocioException("En delivery se paga con Yape al hacer el pedido o en efectivo al repartidor");
+            }
+            pedido.setMetodoPago(MetodoPago.EFECTIVO);
+            validarPagaCon(MetodoPago.EFECTIVO, request.getPagaCon(), pedido);
+            if (pedido.getVuelto() != null && pedido.getVuelto().compareTo(VUELTO_MAXIMO_DELIVERY) > 0) {
+                throw new ReglaNegocioException("El repartidor lleva como máximo S/ " + VUELTO_MAXIMO_DELIVERY
+                        + " de vuelto. Indica un monto menor o paga con Yape");
+            }
+            return false;
+        }
+        // Recojo: se decide en caja al recoger
+        if (metodo != null || request.getPagaCon() != null) {
+            throw new ReglaNegocioException("En recojo pagas en caja al recoger, o con Yape al hacer el pedido");
+        }
+        pedido.setMetodoPago(null);
+        return false;
+    }
+
+    // Efectivo: el monto con el que paga debe alcanzar para el total (se usa para el vuelto)
+    private static void validarPagaCon(MetodoPago metodo, BigDecimal pagaCon, Pedido pedido) {
+        if (pagaCon == null) {
+            return;
+        }
+        if (metodo != MetodoPago.EFECTIVO) {
+            throw new ReglaNegocioException("El monto con el que paga solo se indica al pagar en efectivo");
+        }
+        if (pagaCon.compareTo(pedido.getTotal()) < 0) {
+            throw new ReglaNegocioException("El monto con el que paga (S/ " + pagaCon.setScale(2, RoundingMode.HALF_UP)
+                    + ") es menor que el total (S/ " + pedido.getTotal() + ")");
+        }
+        pedido.setPagaCon(pagaCon.setScale(2, RoundingMode.HALF_UP));
     }
 
     // ===================== ESTADOS Y PAGO =====================
+    // Regla de oro: ningún pedido llega a ENTREGADO sin pago, y cada sol tiene un responsable
+    // (el cliente que pagó con Yape, el repartidor que trae el efectivo o la caja de atención).
+    // Por eso el pago no tiene un botón suelto: va dentro de la acción de entregar
 
-    // RN-10: solo se permiten los saltos definidos en Pedido.getEstadosSiguientes()
+    // RN-10: solo se permiten los saltos definidos en Pedido.getEstadosSiguientes().
+    // Cada cambio queda en el historial con quién y cuándo
     @Transactional
-    public Pedido cambiarEstado(Long id, CambioEstadoRequest request) {
-        Pedido pedido = buscarPorId(id);
+    public Pedido cambiarEstado(Long id, CambioEstadoRequest request, String username) {
         EstadoPedido nuevo = request.getEstado();
-
-        if (!pedido.getEstadosSiguientes().contains(nuevo)) {
-            throw new ReglaNegocioException("No se puede pasar de " + pedido.getEstado() + " a " + nuevo
-                    + ". Estados permitidos: " + pedido.getEstadosSiguientes());
+        // Salir y entregar tienen sus propias reglas (repartidor y pago)
+        if (nuevo == EstadoPedido.EN_CAMINO) {
+            return salir(id, username);
         }
+        if (nuevo == EstadoPedido.ENTREGADO) {
+            return entregar(id, null, username);
+        }
+
+        Usuario personal = buscarPersonal(username);
+        Pedido pedido = buscarPorId(id);
+        EstadoPedido anterior = pedido.getEstado();
+
+        // RN-15: un pedido con hamburguesas no está listo hasta que la cocina termine
+        if (nuevo == EstadoPedido.LISTO && anterior == EstadoPedido.EN_PREPARACION
+                && pedido.isLlevaCocina() && !pedido.isCocinaLista()) {
+            throw new ReglaNegocioException("La cocina todavía no termina su parte de este pedido");
+        }
+        validarSalto(pedido, nuevo);
+
+        String descripcion = "Pasó a " + nombreEstado(nuevo);
         if (nuevo == EstadoPedido.CANCELADO) {
             if (esVacio(request.getMotivo())) {
                 throw new ReglaNegocioException("Para cancelar un pedido debe indicar el motivo");
             }
-            pedido.setMotivoCancelacion(request.getMotivo().trim());
+            descripcion = cancelar(pedido, request.getMotivo().trim());
         }
         pedido.setEstado(nuevo);
-        return pedidoRepository.save(pedido);
+        pedido = pedidoRepository.save(pedido);
+        historialService.registrar(pedido, TipoEvento.CAMBIO_ESTADO, anterior, nuevo, descripcion, personal);
+        return pedido;
     }
 
-    // RN-11: el sistema solo registra el método y marca como pagado
+    // Delivery: el motorizado sale con el pedido ("Salí"). Si no tiene celular, lo marca atención
     @Transactional
-    public Pedido registrarPago(Long id, PagoRequest request) {
+    public Pedido salir(Long id, String username) {
+        Usuario personal = buscarPersonal(username);
         Pedido pedido = buscarPorId(id);
-        if (pedido.getEstado() == EstadoPedido.CANCELADO) {
-            throw new ReglaNegocioException("No se puede registrar el pago de un pedido cancelado");
+        if (pedido.getTipoEntrega() != TipoEntrega.DELIVERY) {
+            throw new ReglaNegocioException("Solo los pedidos de delivery salen a reparto");
         }
-        if (pedido.isPagado()) {
-            throw new ReglaNegocioException("El pedido ya está pagado con " + pedido.getMetodoPago());
+        validarSalto(pedido, EstadoPedido.EN_CAMINO);
+        EstadoPedido anterior = pedido.getEstado();
+        if (personal.getRol() == Rol.REPARTIDOR) {
+            pedido.setRepartidor(personal);
+        } else {
+            pedido.setMarcadoPorRespaldo(true);
         }
-        // El repartidor no lleva POS: en delivery se paga con efectivo, Yape o Plin
-        if (pedido.getTipoEntrega() == TipoEntrega.DELIVERY && request.getMetodoPago() == MetodoPago.TARJETA) {
-            throw new ReglaNegocioException("El pago con tarjeta es solo en tienda. En delivery se paga con efectivo, Yape o Plin");
+        pedido.setEstado(EstadoPedido.EN_CAMINO);
+        pedido = pedidoRepository.save(pedido);
+        historialService.registrar(pedido, TipoEvento.CAMBIO_ESTADO, anterior, EstadoPedido.EN_CAMINO,
+                respaldo(personal) + (pedido.isPagado()
+                        ? "Salió a reparto (ya pagado)"
+                        : "Salió a reparto. Cobra S/ " + pedido.getTotal() + " en efectivo"
+                                + (pedido.getVuelto() != null ? ", lleva S/ " + pedido.getVuelto() + " de vuelto" : "")),
+                personal);
+        return pedido;
+    }
+
+    // Entregar = el producto cambia de manos, y ahí se paga.
+    //  - Recojo sin pagar: atención cobra en el mismo paso ("Cobrar y entregar"); el dinero entra a su caja
+    //  - Delivery en efectivo: el repartidor cobró en la puerta; queda "por rendir" hasta que atención lo recibe
+    //  - Ya pagado con Yape: solo se entrega
+    @Transactional
+    public Pedido entregar(Long id, PagoRequest pago, String username) {
+        Usuario personal = buscarPersonal(username);
+        Pedido pedido = buscarPorId(id);
+        validarSalto(pedido, EstadoPedido.ENTREGADO);
+        EstadoPedido anterior = pedido.getEstado();
+        LocalDateTime ahora = LocalDateTime.now(ZONA_LIMA);
+
+        if (pedido.getTipoEntrega() == TipoEntrega.RECOJO) {
+            if (personal.getRol() == Rol.REPARTIDOR) {
+                throw new AccesoDenegadoException("Los pedidos de recojo los entrega atención");
+            }
+            if (!pedido.isPagado()) {
+                if (pago == null || pago.getMetodoPago() == null) {
+                    throw new ReglaNegocioException("Cobra antes de entregar: indica cómo pagó el cliente");
+                }
+                pedido.setMetodoPago(pago.getMetodoPago());
+                pedido.setPagaCon(null);
+                validarPagaCon(pago.getMetodoPago(), pago.getPagaCon(), pedido);
+                pedido.setPagado(true);
+                pedido.setPagadoEn(ahora);
+                pedido.setCobradoPor(personal);
+                historialService.registrar(pedido, TipoEvento.PAGO, null, null,
+                        "Cobrado en caja: " + nombreMetodo(pedido.getMetodoPago()) + textoVuelto(pedido), personal);
+            }
+        } else if (personal.getRol() != Rol.REPARTIDOR) {
+            pedido.setMarcadoPorRespaldo(true);
         }
-        pedido.setMetodoPago(request.getMetodoPago());
-        pedido.setPagado(true);
-        return pedidoRepository.save(pedido);
+        if (pedido.getTipoEntrega() == TipoEntrega.DELIVERY && !pedido.isPagado()) {
+            // Delivery en efectivo: el método ya se definió al hacer el pedido
+            pedido.setMetodoPago(MetodoPago.EFECTIVO);
+            pedido.setPagado(true);
+            pedido.setPagadoEn(ahora);
+            pedido.setPorRendir(true);
+            if (pedido.getRepartidor() == null && personal.getRol() == Rol.REPARTIDOR) {
+                pedido.setRepartidor(personal);
+            }
+            historialService.registrar(pedido, TipoEvento.PAGO, null, null,
+                    respaldo(personal) + "El repartidor cobró S/ " + pedido.getTotal() + " en efectivo" + textoVuelto(pedido)
+                            + ". Pendiente de entregar a atención", personal);
+        }
+
+        pedido.setEstado(EstadoPedido.ENTREGADO);
+        pedido = pedidoRepository.save(pedido);
+        historialService.registrar(pedido, TipoEvento.CAMBIO_ESTADO, anterior, EstadoPedido.ENTREGADO,
+                (pedido.getTipoEntrega() == TipoEntrega.DELIVERY ? respaldo(personal) : "") + "Entregado al cliente", personal);
+        return pedido;
+    }
+
+    // Repartidor: "No se pudo entregar" (cliente ausente, dirección errada). El pedido se cancela con el motivo
+    @Transactional
+    public Pedido noEntregado(Long id, String motivo, String username) {
+        Usuario personal = buscarPersonal(username);
+        Pedido pedido = buscarPorId(id);
+        if (pedido.getEstado() != EstadoPedido.EN_CAMINO) {
+            throw new ReglaNegocioException("Solo se marca \"no se pudo entregar\" en un pedido que está en camino");
+        }
+        if (personal.getRol() != Rol.REPARTIDOR) {
+            pedido.setMarcadoPorRespaldo(true);
+        }
+        String descripcion = respaldo(personal) + cancelar(pedido, "No se pudo entregar: " + motivo.trim());
+        pedido.setEstado(EstadoPedido.CANCELADO);
+        pedido = pedidoRepository.save(pedido);
+        historialService.registrar(pedido, TipoEvento.CAMBIO_ESTADO, EstadoPedido.EN_CAMINO, EstadoPedido.CANCELADO,
+                descripcion, personal);
+        return pedido;
+    }
+
+    // Atención recibe el efectivo que trae el repartidor ("Recibí S/ X"). Desde aquí el dinero es de su caja
+    @Transactional
+    public Pedido recibirEfectivo(Long id, String username) {
+        Usuario personal = buscarPersonal(username);
+        if (personal.getRol() != Rol.ATENCION && personal.getRol() != Rol.ADMIN) {
+            throw new AccesoDenegadoException("El efectivo del repartidor lo recibe atención");
+        }
+        Pedido pedido = buscarPorId(id);
+        if (!pedido.isPorRendir()) {
+            throw new ReglaNegocioException("Este pedido no tiene efectivo pendiente de recibir");
+        }
+        pedido.setPorRendir(false);
+        pedido.setCobradoPor(personal);
+        pedido = pedidoRepository.save(pedido);
+        historialService.registrar(pedido, TipoEvento.PAGO, null, null,
+                "Atención recibió S/ " + pedido.getTotal() + " del repartidor", personal);
+        return pedido;
+    }
+
+    private static void validarSalto(Pedido pedido, EstadoPedido nuevo) {
+        if (!pedido.getEstadosSiguientes().contains(nuevo)) {
+            throw new ReglaNegocioException("No se puede pasar de " + pedido.getEstado() + " a " + nuevo
+                    + ". Estados permitidos: " + pedido.getEstadosSiguientes());
+        }
+    }
+
+    // Guarda el motivo y avisa si hay que devolver un pago con Yape
+    private static String cancelar(Pedido pedido, String motivo) {
+        pedido.setMotivoCancelacion(motivo.length() > 200 ? motivo.substring(0, 200) : motivo);
+        if (pedido.isPagoEnLinea()) {
+            return "Cancelado (pagado con Yape, operación " + pedido.getReferenciaPago()
+                    + ": devolver el pago al cliente): " + pedido.getMotivoCancelacion();
+        }
+        return "Cancelado: " + pedido.getMotivoCancelacion();
+    }
+
+    // Si no lo marca el repartidor, queda dicho en el historial
+    private static String respaldo(Usuario personal) {
+        return personal.getRol() == Rol.REPARTIDOR ? "" : "[Marcado por " + personal.getNombre() + " en lugar del repartidor] ";
+    }
+
+    private static String textoVuelto(Pedido pedido) {
+        return pedido.getVuelto() != null ? " (pagó con S/ " + pedido.getPagaCon() + ", vuelto S/ " + pedido.getVuelto() + ")" : "";
+    }
+
+    private static String ultimos3(String celular) {
+        return celular != null && celular.length() >= 3 ? celular.substring(celular.length() - 3) : "";
+    }
+
+    // RN-15: solo la cocina marca que terminó su parte (desde su tablet). Atención no puede marcar por ella:
+    // así el estado refleja lo que pasó de verdad y el tiempo de cocina del reporte es confiable
+    @Transactional
+    public Pedido marcarCocinaLista(Long id, String username) {
+        Usuario personal = buscarPersonal(username);
+        if (personal.getRol() != Rol.COCINA && personal.getRol() != Rol.ADMIN) {
+            throw new AccesoDenegadoException("Solo la cocina marca que terminó su parte");
+        }
+        Pedido pedido = buscarPorId(id);
+        if (!pedido.isLlevaCocina()) {
+            throw new ReglaNegocioException("Este pedido no tiene nada que preparar en cocina");
+        }
+        if (pedido.isCocinaLista()) {
+            throw new ReglaNegocioException("La cocina ya marcó este pedido como listo");
+        }
+        if (pedido.getEstado() != EstadoPedido.EN_PREPARACION) {
+            throw new ReglaNegocioException("La cocina solo marca pedidos que están en preparación");
+        }
+        pedido.setCocinaLista(true);
+        pedido = pedidoRepository.save(pedido);
+        historialService.registrar(pedido, TipoEvento.COCINA_LISTA, null, null,
+                "La cocina terminó su parte", personal);
+        return pedido;
     }
 
     // ===================== VALIDACIONES DEL PEDIDO =====================
@@ -432,18 +813,18 @@ public class PedidoService {
     // ===================== COMPROBANTE =====================
 
     // Boleta: DNI opcional (obligatorio desde S/ 700). Factura: RUC de 11 dígitos y razón social
-    private void validarComprobante(PedidoRequest request, Pedido pedido) {
-        TipoComprobante tipo = request.getTipoComprobante() == null ? TipoComprobante.BOLETA : request.getTipoComprobante();
-        String documento = esVacio(request.getDocumento()) ? null : request.getDocumento().trim();
+    private void validarComprobante(TipoComprobante tipoPedido, String documentoPedido, String razonSocial, Pedido pedido) {
+        TipoComprobante tipo = tipoPedido == null ? TipoComprobante.BOLETA : tipoPedido;
+        String documento = esVacio(documentoPedido) ? null : documentoPedido.trim();
 
         if (tipo == TipoComprobante.FACTURA) {
             if (documento == null || !documento.matches("(10|15|17|20)\\d{9}")) {
                 throw new ReglaNegocioException("Para factura el RUC debe tener 11 dígitos y empezar con 10, 15, 17 o 20");
             }
-            if (esVacio(request.getRazonSocial())) {
+            if (esVacio(razonSocial)) {
                 throw new ReglaNegocioException("Para factura la razón social es obligatoria");
             }
-            pedido.setRazonSocial(request.getRazonSocial().trim());
+            pedido.setRazonSocial(razonSocial.trim());
         } else {
             if (documento != null && !documento.matches("\\d{8}")) {
                 throw new ReglaNegocioException("El DNI debe tener 8 dígitos");
@@ -495,8 +876,8 @@ public class PedidoService {
     }
 
     private BigDecimal calcularDescuento(Promocion promocion, Pedido pedido) {
-        // Las promociones "solo en tienda" se muestran en la web pero no se aplican a pedidos web
-        if (promocion.isSoloEnTienda()) {
+        // Las promociones "solo en tienda" se muestran en la web pero solo valen en las ventas del mostrador
+        if (promocion.isSoloEnTienda() && pedido.getCanal() != Canal.LOCAL) {
             return BigDecimal.ZERO;
         }
 
@@ -561,6 +942,36 @@ public class PedidoService {
         return usuarioRepository.findByUsernameIgnoreCase(username)
                 .filter(u -> u.getRol() == Rol.CLIENTE && u.isActivo())
                 .orElseThrow(() -> new RecursoNoEncontradoException("Cliente no encontrado: " + username));
+    }
+
+    // Personal del local con sesión (atención, cocina, reparto o admin)
+    private Usuario buscarPersonal(String username) {
+        return usuarioRepository.findByUsernameIgnoreCase(username)
+                .filter(u -> u.isActivo() && u.getRol() != Rol.CLIENTE)
+                .orElseThrow(() -> new AccesoDenegadoException("Tu cuenta no puede hacer esta acción"));
+    }
+
+    private static String nombreMetodo(MetodoPago metodo) {
+        if (metodo == null) {
+            return "sin método";
+        }
+        return switch (metodo) {
+            case EFECTIVO -> "Efectivo";
+            case YAPE -> "Yape";
+            case PLIN -> "Plin";
+            case TARJETA -> "Tarjeta";
+        };
+    }
+
+    private static String nombreEstado(EstadoPedido estado) {
+        return switch (estado) {
+            case RECIBIDO -> "Recibido";
+            case EN_PREPARACION -> "En preparación";
+            case LISTO -> "Listo";
+            case EN_CAMINO -> "En camino";
+            case ENTREGADO -> "Entregado";
+            case CANCELADO -> "Cancelado";
+        };
     }
 
     // RN-14: código aleatorio y único (ej. "K7M2QX9P")

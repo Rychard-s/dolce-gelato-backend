@@ -21,7 +21,7 @@ public class UsuarioRequest {
     @Size(min = 6, max = 60, message = "La contraseña debe tener entre 6 y 60 caracteres")
     private String password;
 
-    @NotNull(message = "El rol es obligatorio (ADMIN o COCINA)")
+    @NotNull(message = "El rol es obligatorio (ADMIN, ATENCION, COCINA o REPARTIDOR)")
     private Rol rol;
 
     private boolean activo = true;
