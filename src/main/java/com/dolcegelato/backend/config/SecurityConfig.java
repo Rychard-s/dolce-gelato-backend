@@ -44,6 +44,9 @@ public class SecurityConfig {
     @Value("${jwt.secreto}")
     private String secreto;
 
+    @Value("${cors.origenes}")
+    private List<String> origenesCors;
+
     @Bean
     public SecurityFilterChain filtroDeSeguridad(HttpSecurity http) throws Exception {
         http
@@ -152,12 +155,12 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
-    // ----- CORS: permite que Angular (localhost:4200) consuma la API -----
+    // ----- CORS: permite que Angular consuma la API (orígenes en cors.origenes) -----
 
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(List.of("http://localhost:4200"));
+        config.setAllowedOrigins(origenesCors);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
 
